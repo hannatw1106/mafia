@@ -1,0 +1,128 @@
+from telebot import TeleBot
+import db
+from time import sleep
+
+
+game = False
+TOKEN = "8479074439:AAG2apwwRqtRvNMwJXZ-o8lJw139kAz5bYw"
+bot = TeleBot(TOKEN)
+night = False
+
+# Объявление функции get_killed с параметром night (True/False)
+def get_killed(night):
+    # Если НЕ ночь (то есть день) - горожане голосуют на изгнание
+    if not night:
+        username_killed = db.citizens_kill() # Вызываем функцию голосования горожан, возвращает имя казненного
+        # Возвращаем сообщение о казни
+        return f'Горожане выгнали: {username_killed}'
+    # Если ночь - мафия убивает
+    # (этот код выполняется если условие выше не сработало)
+    username_killed = db.mafia_kill()
+    return f'Мафия убила: {username_killed}'
+
+
+def game_loop(message):
+    global night, game
+    bot.send_message(
+        message.chat.id, "Добро пожаловать в игру! Вам дается 1 минута, чтобы познакомиться")
+    sleep(60)
+    while True:
+        # Определяем, кто был убит в зависимости от времени суток
+        msg = get_killed(night)
+        # Отправляем сообщение об убийстве/казни в чат
+        bot.send_message(message.chat.id, msg)
+        # Если сейчас был день (not night), объявляем наступление ночи
+        if not night:
+            bot.send_message(message.chat.id, "Город засыпает, просыпается мафия. Наступила ночь")
+        else:
+            bot.send_message(message.chat.id, "Город просыпается. Наступил день")
+        # Проверяем, есть ли победитель
+        winner = db.check_winner()
+        if winner == 'Мафия' or winner == 'Горожане':
+            game = False
+            bot.send_message(message.chat.id, text=f'Игра окончена победили: {winner}')
+            return
+        # Если победителя нет - сбрасываем голоса для следующего раунда
+        # (dead=False означает, что мертвые остаются мертвыми)
+        db.clear(dead=False)
+        night = not night
+        # Получаем список всех живых игроков
+        alive = db.get_all_alive()
+        # Преобразуем список в строку с переносами:
+        # ['Анна', 'Борис', 'Виктор'] → "Анна\nБорис\nВиктор"
+        alive = '\n'.join(alive)
+        # Отправляем список живых игроков в чат
+        bot.send_message(message.chat.id, text=f'В игре:\n{alive}')
+        sleep(60)
+
+
+@bot.message_handler(func=lambda m: m.text.lower() == 'готов играть' and m.chat.type == 'private')
+def send_text(message):
+    bot.send_message(message.chat.id, f'{message.from_user.first_name} играет')
+    bot.send_message(message.from_user.id, 'Вы добавлены в игру')
+    db.insert_player(message.from_user.id, username=message.from_user.first_name)
+
+
+@bot.message_handler(commands=["play"])
+def game_on(message):
+    if not game:
+        bot.send_message(message.chat.id, text='Если хотите играть напишите "готов играть" в лс')
+
+
+@bot.message_handler(commands=["game"])
+def game_start(message):
+    global game
+    players = db.players_amount()
+    if players >= 5 and not game:
+        db.set_roles(players)
+        players_roles = db.get_players_roles()
+        mafia_usernames = db.get_mafia_usernames()
+        for player_id, role in players_roles:
+            bot.send_message(player_id, text=role)
+            if role == 'mafia':
+                bot.send_message(player_id, text=f'Все члены мафии:\n{mafia_usernames}')
+        game = True
+        bot.send_message(message.chat.id, text='Игра началась!')
+        return
+    bot.send_message(message.chat.id, text='недостаточно людей!')
+
+
+@bot.message_handler(commands=["kill"])
+def kill(message):
+    username = ' '.join(message.text.split(' ')[1:])
+    usernames = db.get_all_alive()
+    mafia_usernames = db.get_mafia_usernames()
+    if night and message.from_user.first_name in mafia_usernames:
+        if not username in usernames:
+            bot.send_message(message.chat.id, 'Такого имени нет')
+            return
+        voted = db.vote("mafia_vote", username, message.from_user.id)
+        if voted:
+            bot.send_message(message.chat.id, 'Ваш голос учитан')
+            return
+        bot.send_message(
+            message.chat.id, 'У вас больше нет права голосовавать')
+    bot.send_message(message.chat.id, 'Сейчас нельзя убивать')
+
+
+@bot.message_handler(commands=["kick"])
+def kick(message):
+    username = ' '.join(message.text.split(' ')[1:])
+    usernames = db.get_all_alive()
+    if not night:
+        if not username in usernames:
+            bot.send_message(message.chat.id, 'Такого имени нет')
+            return
+        voted = db.vote("citizen_vote", username, message.from_user.id)
+        if voted:
+            bot.send_message(message.chat.id, 'Ваш голос учитан')
+            return
+        bot.send_message(
+            message.chat.id, 'У вас больше нет права голосовать')
+        return
+    bot.send_message(
+        message.chat.id, 'Сейчас ночь вы не можете никого выгнать')
+
+
+if __name__ == "__main__":
+    bot.infinity_polling()
